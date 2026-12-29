@@ -1,29 +1,46 @@
-from rest_framework import permissions
+"""
+Two separate questions decide access:
 
-class IsAdminOrDoctor(permissions.BasePermission):
+1. What kind of person is asking? The classes below answer that.
+2. Which rows belong to them? Each view's get_queryset answers that, so a
+   record that is not yours looks exactly like one that does not exist.
+
+Real-life version: a badge opens the records room, but you are still handed
+only your own folder.
+"""
+from django.db.models import Q
+from rest_framework.permissions import SAFE_METHODS, BasePermission
+
+from .models import Patient
+
+
+def is_admin(user):
+    return user.is_authenticated and (user.role == 'ADMIN' or user.is_superuser)
+
+
+def patients_for(user):
+    """The patients this person may see."""
+    if is_admin(user):
+        return Patient.objects.all()
+    if user.role == 'DOCTOR':
+        return Patient.objects.filter(
+            Q(appointments__doctor__user=user) | Q(prescriptions__doctor__user=user)).distinct()
+    return Patient.objects.filter(user=user)
+
+
+class IsAdmin(BasePermission):
     def has_permission(self, request, view):
-        return request.user and request.user.is_authenticated and (
-            request.user.role == 'ADMIN' or request.user.role == 'DOCTOR'
-        )
+        return is_admin(request.user)
 
-class IsAdminOrDoctorOrSelf(permissions.BasePermission):
-    def has_object_permission(self, request, view, obj):
-        # Admin can do anything
-        if request.user.role == 'ADMIN':
-            return True
 
-        # Doctor can access their own records and their patients' records
-        if request.user.role == 'DOCTOR':
-            if hasattr(obj, 'doctor'):
-                return obj.doctor.user == request.user
-            if hasattr(obj, 'patient'):
-                return obj.patient.doctor_set.filter(user=request.user).exists()
+class AdminWritesOthersRead(BasePermission):
+    def has_permission(self, request, view):
+        return is_admin(request.user) or (request.user.is_authenticated and request.method in SAFE_METHODS)
 
-        # Patient can only access their own records
-        if request.user.role == 'PATIENT':
-            if hasattr(obj, 'user'):
-                return obj.user == request.user
-            if hasattr(obj, 'patient'):
-                return obj.patient.user == request.user
 
-        return False 
+class StaffWritePatientsRead(BasePermission):
+    """Doctors and admins write medical records. Patients can only read them."""
+    def has_permission(self, request, view):
+        user = request.user
+        return user.is_authenticated and (
+            request.method in SAFE_METHODS or is_admin(user) or user.role == 'DOCTOR')
